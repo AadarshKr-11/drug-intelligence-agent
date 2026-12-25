@@ -3,7 +3,7 @@ from dotenv import load_dotenv
 import logging
 import openai
 import json
-from drug_agent.tools import get_drug_label, tools
+from drug_agent.tools import get_drug_label, tools, get_adverse_event_counts
 from pathlib import Path
 
 Path("logs").mkdir(exist_ok=True)
@@ -51,6 +51,13 @@ if __name__ == "__main__":
                 logging.info(f"  Tool call: {tool_call_name}({argument})  id={tool_call.id}")
                 if tool_call_name == "get_drug_label":
                     tool_response = get_drug_label(argument["drug"])
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": tool_response
+                    })
+                elif tool_call_name == "get_adverse_event_counts":
+                    tool_response = get_adverse_event_counts(argument["drug"])
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tool_call.id,
