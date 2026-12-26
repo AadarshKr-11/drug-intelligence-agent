@@ -99,3 +99,8 @@ tools = [
         }
     }
 ]
+
+tools_dict = {
+        "get_drug_label": get_drug_label,
+        "get_adverse_event_counts": get_adverse_event_counts
+}
