@@ -27,12 +27,16 @@ SYSTEM_PROMPT = (
     "Tools:\n"
     "- get_drug_label: the official FDA label (uses, side-effects, warnings). \n"
     "- get_adverse_event_counts: the most frequently reported side-effects from real-world FDA reports (FAERS).\n"
-    "Choose the tool that matches the question. Use both when the question needs both.\n"
+    "- get_recalls: FDA recalls for a drug (date, severity class, reason, product, company).\n"
+    "Choose the tool that matches the question. Use more than one when the question needs it.\n"
     "\n"
     "Rules:\n"
     "- Always pass the generic name in lowercase (e.g. 'ibuprofen', not 'Advil').\n"
-    "- Say which source each fact comes from (FDA label or FAERS reports).\n"
+    "- Say which source each fact comes from (FDA label, FAERS reports, or FDA recalls).\n"
     "- FAERS counts are reports, not proof that the drug caused the reaction. Say this when you use them.\n"
+    "- Recalls apply to specific products or batches from specific companies, not the drug in general. "
+    "Say this when you report recalls.\n"
+    "When reporting recalls, mention the total number found."
     "- If the tool finds no data, say so clearly. Never guess or fill gaps from memory.\n"
     "- Do not give personal medical advice or dosing. Suggest asking a doctor or pharmacist.\n"
     "- Keep answer short: 3-5 sentences unless the user asks for more.\n"
@@ -42,9 +46,9 @@ if __name__ == "__main__":
     model = "gpt-6-luna"
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": "What side effects are most reported for metformin?"},
+        {"role": "user", "content": "Any Class I recalls for ibuprofen since 2025?"},
     ]
-    try: 
+    try:
         max_iterations = 5
         for i in range(max_iterations):
             print(f"--- Round {i + 1} ---")
@@ -53,33 +57,45 @@ if __name__ == "__main__":
                 messages=messages,
                 tools=tools,
                 max_completion_tokens=200,
-                reasoning_effort="none"
+                reasoning_effort="none",
             )
             assistant_message = model_response.choices[0].message
             messages.append(assistant_message)
-            
-            if assistant_message.tool_calls is None or model_response.choices[0].finish_reason == "stop":
+
+            if (
+                assistant_message.tool_calls is None
+                or model_response.choices[0].finish_reason == "stop"
+            ):
                 print(f"Message content: {model_response.choices[0].message.content}")
                 break
 
             for tool_call in assistant_message.tool_calls:
                 tool_call_name = tool_call.function.name
                 argument = json.loads(tool_call.function.arguments)
-                logging.info(f"  Tool call: {tool_call_name}({argument})  id={tool_call.id}")
+                logging.info(
+                    f"  Tool call: {tool_call_name}({argument})  id={tool_call.id}"
+                )
                 tool = tools_dict.get(tool_call_name)
                 if tool is not None:
-                    tool_response = tool(**argument)
+                    try:
+                        tool_response = tool(**argument)
+                    except TypeError as e:
+                        tool_response = f"Invalid arguments for {tool_call_name}: {e}"
                 else:
                     tool_response = f"Unknown tool: {tool_call_name}"
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "content": tool_response
-                })
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": tool_response,
+                    }
+                )
         else:
             print(f"Stopped after {max_iterations} iterations without a final answer.")
     except openai.AuthenticationError as e:
-        logging.error(f"Authentication failed (401): check OPENAI_API_KEY in .env. Details: {e.message}")
+        logging.error(
+            f"Authentication failed (401): check OPENAI_API_KEY in .env. Details: {e.message}"
+        )
 
     except openai.BadRequestError as e:
         logging.error(f"Bad request (400): fix the request body. Details: {e.message}")
@@ -88,7 +104,9 @@ if __name__ == "__main__":
         logging.error(f"Not found (404): check the model name. Details: {e.message}")
 
     except openai.RateLimitError as e:
-        logging.error(f"Rate limit or out of credit (429), still failing after the SDK's retries. Details: {e.message}")
+        logging.error(
+            f"Rate limit or out of credit (429), still failing after the SDK's retries. Details: {e.message}"
+        )
 
     except openai.APIConnectionError as e:
         logging.error(f"Could not reach OpenAI (network problem or timeout): {e}")
@@ -98,4 +116,3 @@ if __name__ == "__main__":
 
     except openai.APIError as e:
         logging.error(f"Unexpected OpenAI error: {e}")
-
