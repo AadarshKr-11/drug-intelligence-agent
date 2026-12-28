@@ -20,12 +20,16 @@ logging.basicConfig(
 load_dotenv()
 client = OpenAI()
 
+MODEL = "gpt-6-luna"
+MAX_ITERATIONS = 5
+MAX_COMPLETION_TOKENS = 500
+
 SYSTEM_PROMPT = (
     "You are a drug-safety information assistant. You answer questions using only the official FDA data "
     "using the tools, not your memory.\n"
     "\n"
     "Tools:\n"
-    "- get_drug_label: the official FDA label (uses, side-effects, warnings). \n"
+    "- get_drug_label: the official FDA label (uses, side-effects, warnings).\n"
     "- get_adverse_event_counts: the most frequently reported side-effects from real-world FDA reports (FAERS).\n"
     "- get_recalls: FDA recalls for a drug (date, severity class, reason, product, company).\n"
     "- brand_to_generic: converts a brand name to its generic ingredient(s) (FDA NDC directory).\n"
@@ -38,62 +42,68 @@ SYSTEM_PROMPT = (
     "- FAERS counts are reports, not proof that the drug caused the reaction. Say this when you use them.\n"
     "- Recalls apply to specific products or batches from specific companies, not the drug in general. "
     "Say this when you report recalls.\n"
-    "- When reporting recalls, mention the total number found."
+    "- When reporting recalls, mention the total number found.\n"
     "- If the tool finds no data, say so clearly. Never guess or fill gaps from memory.\n"
     "- Do not give personal medical advice or dosing. Suggest asking a doctor or pharmacist.\n"
     "- Keep answer short: 3-5 sentences unless the user asks for more.\n"
 )
 
-if __name__ == "__main__":
-    model = "gpt-6-luna"
+
+def ask(question: str) -> str:
+    """Answer a drug-safety question with the FDA tools and return the model's final answer.
+
+    OpenAI API errors are raised, not caught: the caller decides how to handle them.
+    """
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": "What are the warnings for Advil PM?"},
+        {"role": "user", "content": question},
     ]
-    try:
-        max_iterations = 5
-        for i in range(max_iterations):
-            print(f"--- Round {i + 1} ---")
-            model_response = client.chat.completions.create(
-                model=model,
-                messages=messages,
-                tools=tools,
-                max_completion_tokens=200,
-                reasoning_effort="none",
+    for i in range(MAX_ITERATIONS):
+        logging.info(f"--- Round {i + 1} ---")
+        model_response = client.chat.completions.create(
+            model=MODEL,
+            messages=messages,
+            tools=tools,
+            max_completion_tokens=MAX_COMPLETION_TOKENS,
+            reasoning_effort="none",
+        )
+        assistant_message = model_response.choices[0].message
+        messages.append(assistant_message)
+
+        if (
+            assistant_message.tool_calls is None
+            or model_response.choices[0].finish_reason == "stop"
+        ):
+            return assistant_message.content or "The model returned no answer."
+
+        for tool_call in assistant_message.tool_calls:
+            tool_call_name = tool_call.function.name
+            argument = json.loads(tool_call.function.arguments)
+            logging.info(
+                f"  Tool call: {tool_call_name}({argument})  id={tool_call.id}"
             )
-            assistant_message = model_response.choices[0].message
-            messages.append(assistant_message)
+            tool = tools_dict.get(tool_call_name)
+            if tool is not None:
+                try:
+                    tool_response = tool(**argument)
+                except TypeError as e:
+                    tool_response = f"Invalid arguments for {tool_call_name}: {e}"
+            else:
+                tool_response = f"Unknown tool: {tool_call_name}"
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "content": tool_response,
+                }
+            )
+    return f"Stopped after {MAX_ITERATIONS} iterations without a final answer."
 
-            if (
-                assistant_message.tool_calls is None
-                or model_response.choices[0].finish_reason == "stop"
-            ):
-                print(f"Message content: {model_response.choices[0].message.content}")
-                break
 
-            for tool_call in assistant_message.tool_calls:
-                tool_call_name = tool_call.function.name
-                argument = json.loads(tool_call.function.arguments)
-                logging.info(
-                    f"  Tool call: {tool_call_name}({argument})  id={tool_call.id}"
-                )
-                tool = tools_dict.get(tool_call_name)
-                if tool is not None:
-                    try:
-                        tool_response = tool(**argument)
-                    except TypeError as e:
-                        tool_response = f"Invalid arguments for {tool_call_name}: {e}"
-                else:
-                    tool_response = f"Unknown tool: {tool_call_name}"
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": tool_response,
-                    }
-                )
-        else:
-            print(f"Stopped after {max_iterations} iterations without a final answer.")
+if __name__ == "__main__":
+    try:
+        print(ask("What are the warnings for Advil PM?"))
+
     except openai.AuthenticationError as e:
         logging.error(
             f"Authentication failed (401): check OPENAI_API_KEY in .env. Details: {e.message}"
