@@ -23,6 +23,7 @@ client = OpenAI()
 MODEL = "gpt-6-luna"
 MAX_ITERATIONS = 5
 MAX_COMPLETION_TOKENS = 500
+MAX_HISTORY_TURNS = 10
 
 SYSTEM_PROMPT = (
     "You are a drug-safety information assistant. You answer questions using only the official FDA data "
@@ -49,82 +50,116 @@ SYSTEM_PROMPT = (
 )
 
 
-def ask(question: str) -> str:
-    """Answer a drug-safety question with the FDA tools and return the model's final answer.
+class Agent:
+    def __init__(self):
+        self.history = []
 
-    OpenAI API errors are raised, not caught: the caller decides how to handle them.
-    """
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": question},
-    ]
-    for i in range(MAX_ITERATIONS):
-        logging.info(f"--- Round {i + 1} ---")
-        model_response = client.chat.completions.create(
-            model=MODEL,
-            messages=messages,
-            tools=tools,
-            max_completion_tokens=MAX_COMPLETION_TOKENS,
-            reasoning_effort="none",
-        )
-        assistant_message = model_response.choices[0].message
-        messages.append(assistant_message)
+    def ask(self, question: str) -> str:
+        """Answer a drug-safety question with the FDA tools and return the model's final answer.
 
-        if (
-            assistant_message.tool_calls is None
-            or model_response.choices[0].finish_reason == "stop"
-        ):
-            return assistant_message.content or "The model returned no answer."
-
-        for tool_call in assistant_message.tool_calls:
-            tool_call_name = tool_call.function.name
-            argument = json.loads(tool_call.function.arguments)
-            logging.info(
-                f"  Tool call: {tool_call_name}({argument})  id={tool_call.id}"
+        OpenAI API errors are raised, not caught: the caller decides how to handle them.
+        """
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            *self.history,
+            {"role": "user", "content": question},
+        ]
+        for i in range(MAX_ITERATIONS):
+            logging.info(f"--- Round {i + 1} ---")
+            model_response = client.chat.completions.create(
+                model=MODEL,
+                messages=messages,
+                tools=tools,
+                max_completion_tokens=MAX_COMPLETION_TOKENS,
+                reasoning_effort="none",
             )
-            tool = tools_dict.get(tool_call_name)
-            if tool is not None:
-                try:
-                    tool_response = tool(**argument)
-                except TypeError as e:
-                    tool_response = f"Invalid arguments for {tool_call_name}: {e}"
-            else:
-                tool_response = f"Unknown tool: {tool_call_name}"
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "content": tool_response,
-                }
-            )
-    return f"Stopped after {MAX_ITERATIONS} iterations without a final answer."
+            assistant_message = model_response.choices[0].message
+            messages.append(assistant_message)
+
+            if (
+                assistant_message.tool_calls is None
+                or model_response.choices[0].finish_reason == "stop"
+            ):
+                answer = assistant_message.content or "The model returned no answer."
+                self.history.extend(
+                    [
+                        {"role": "user", "content": question},
+                        {"role": "assistant", "content": answer},
+                    ]
+                )
+                self.history = self.history[-MAX_HISTORY_TURNS * 2 :]
+                return answer
+
+            for tool_call in assistant_message.tool_calls:
+                tool_call_name = tool_call.function.name
+                argument = json.loads(tool_call.function.arguments)
+                logging.info(
+                    f"  Tool call: {tool_call_name}({argument})  id={tool_call.id}"
+                )
+                tool = tools_dict.get(tool_call_name)
+                if tool is not None:
+                    try:
+                        tool_response = tool(**argument)
+                    except TypeError as e:
+                        tool_response = f"Invalid arguments for {tool_call_name}: {e}"
+                else:
+                    tool_response = f"Unknown tool: {tool_call_name}"
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": tool_response,
+                    }
+                )
+        return f"Stopped after {MAX_ITERATIONS} iterations without a final answer."
 
 
 if __name__ == "__main__":
-    try:
-        print(ask("What are the warnings for Advil PM?"))
+    agent = Agent()
+    print("Drug-safety agent. Ask a question, or type 'exit' to quit.")
 
-    except openai.AuthenticationError as e:
-        logging.error(
-            f"Authentication failed (401): check OPENAI_API_KEY in .env. Details: {e.message}"
-        )
+    while True:
+        try:
+            question = input("\nYou: ").strip()
+        except (KeyboardInterrupt, EOFError):  # CTRL + C or CTRL + Z
+            print("\nGoodbye.")
+            break
 
-    except openai.BadRequestError as e:
-        logging.error(f"Bad request (400): fix the request body. Details: {e.message}")
+        if not question:
+            continue
+        if question.lower() in ("exit", "quit"):
+            print("Goodbye.")
+            break
 
-    except openai.NotFoundError as e:
-        logging.error(f"Not found (404): check the model name. Details: {e.message}")
+        try:
+            print(f"\nAgent: {agent.ask(question)}")
 
-    except openai.RateLimitError as e:
-        logging.error(
-            f"Rate limit or out of credit (429), still failing after the SDK's retries. Details: {e.message}"
-        )
+        except openai.AuthenticationError as e:
+            logging.error(
+                f"Authentication failed (401): check OPENAI_API_KEY in .env. Details: {e.message}"
+            )
+            break
 
-    except openai.APIConnectionError as e:
-        logging.error(f"Could not reach OpenAI (network problem or timeout): {e}")
+        except openai.BadRequestError as e:
+            logging.error(
+                f"Bad request (400): fix the request body. Details: {e.message}"
+            )
 
-    except openai.APIStatusError as e:
-        logging.error(f"OpenAI returned an error ({e.status_code}): {e.message}")
+        except openai.NotFoundError as e:
+            logging.error(
+                f"Not found (404): check the model name. Details: {e.message}"
+            )
+            break
+        except openai.RateLimitError as e:
+            logging.error(
+                f"Rate limit or out of credit (429), still failing after the SDK's retries. Details: {e.message}"
+            )
 
-    except openai.APIError as e:
-        logging.error(f"Unexpected OpenAI error: {e}")
+        except openai.APIConnectionError as e:
+            logging.error(f"Could not reach OpenAI (network problem or timeout): {e}")
+
+        except openai.APIStatusError as e:
+            logging.error(f"OpenAI returned an error ({e.status_code}): {e.message}")
+
+        except openai.APIError as e:
+            logging.error(f"Unexpected OpenAI error: {e}")
