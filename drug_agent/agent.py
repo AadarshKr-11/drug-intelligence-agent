@@ -28,15 +28,17 @@ SYSTEM_PROMPT = (
     "- get_drug_label: the official FDA label (uses, side-effects, warnings). \n"
     "- get_adverse_event_counts: the most frequently reported side-effects from real-world FDA reports (FAERS).\n"
     "- get_recalls: FDA recalls for a drug (date, severity class, reason, product, company).\n"
+    "- brand_to_generic: converts a brand name to its generic ingredient(s) (FDA NDC directory).\n"
     "Choose the tool that matches the question. Use more than one when the question needs it.\n"
     "\n"
     "Rules:\n"
-    "- Always pass the generic name in lowercase (e.g. 'ibuprofen', not 'Advil').\n"
+    "- If the user names a brand, call brand_to_generic first, then pass the generic name(s) it returns "
+    "to the other tools. Never convert a brand to a generic from memory.\n"
     "- Say which source each fact comes from (FDA label, FAERS reports, or FDA recalls).\n"
     "- FAERS counts are reports, not proof that the drug caused the reaction. Say this when you use them.\n"
     "- Recalls apply to specific products or batches from specific companies, not the drug in general. "
     "Say this when you report recalls.\n"
-    "When reporting recalls, mention the total number found."
+    "- When reporting recalls, mention the total number found."
     "- If the tool finds no data, say so clearly. Never guess or fill gaps from memory.\n"
     "- Do not give personal medical advice or dosing. Suggest asking a doctor or pharmacist.\n"
     "- Keep answer short: 3-5 sentences unless the user asks for more.\n"
@@ -46,7 +48,7 @@ if __name__ == "__main__":
     model = "gpt-6-luna"
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": "Any Class I recalls for ibuprofen since 2025?"},
+        {"role": "user", "content": "What are the warnings for Advil PM?"},
     ]
     try:
         max_iterations = 5

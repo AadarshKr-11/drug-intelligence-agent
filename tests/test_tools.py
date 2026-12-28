@@ -1,10 +1,11 @@
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 import requests
 from drug_agent.tools import (
     get_drug_label,
     get_adverse_event_counts,
     get_recalls,
     RECALL_CLASS_MEANINGS,
+    brand_to_generic,
 )
 import pytest
 
@@ -224,3 +225,99 @@ def test_recalls_invalid_date(mock_get):
     result = get_recalls("testdrug", start_date="2018/01/01")
     assert "Invalid date" in result
     mock_get.assert_not_called()
+
+
+@patch("drug_agent.tools.requests.get")
+def test_brand_to_generic_network_error(mock_get):
+    mock_get.side_effect = requests.ConnectionError("No internet")
+    assert brand_to_generic("Advil") == "Could not reach openFDA: No internet"
+
+
+@pytest.mark.parametrize("code", [429, 500, 503])
+@patch("drug_agent.tools.requests.get")
+def test_brand_to_generic_other_error(mock_get, code):
+    mock_get.return_value.status_code = code
+    assert (
+        brand_to_generic("Advil")
+        == f"openFDA error {code}. Could not get generic name for 'Advil'."
+    )
+
+
+@pytest.fixture
+def fake_ingredients():
+    return {
+        "results": [
+            {
+                "brand_name": "Advil",
+                "active_ingredients": [{"name": "IBUPROFEN", "strength": "200 mg/1"}],
+            },
+            {
+                "brand_name": "Advil",
+                "active_ingredients": [
+                    {"name": "IBUPROFEN SODIUM", "strength": "256 mg/1"}
+                ],
+            },
+            {
+                "brand_name": "Advil",
+                "active_ingredients": [{"name": "IBUPROFEN", "strength": "200 mg/1"}],
+            },
+        ],
+    }
+
+
+@patch("drug_agent.tools.requests.get")
+def test_brand_to_generic_single_ingredient(mock_get, fake_ingredients):
+    mock_get.return_value.status_code = 200
+    mock_get.return_value.json.return_value = fake_ingredients
+    assert (
+        brand_to_generic("Advil")
+        == "FDA NDC directory: 'Advil' contains: ibuprofen, ibuprofen sodium."
+    )
+
+
+@patch("drug_agent.tools.requests.get")
+def test_brand_to_generic_combination(mock_get, fake_ingredients):
+    fake_ingredients["results"][0]["active_ingredients"].append(
+        {"name": "DIPHENHYDRAMINE CITRATE", "strength": "38 mg/1"}
+    )
+    mock_get.return_value.status_code = 200
+    mock_get.return_value.json.return_value = fake_ingredients
+    assert (
+        brand_to_generic("Advil PM")
+        == "FDA NDC directory: 'Advil PM' contains: diphenhydramine citrate, ibuprofen, ibuprofen sodium. (combination product; look up each ingredient separately)"
+    )
+
+
+@patch("drug_agent.tools.requests.get")
+def test_brand_to_generic_fallback(mock_get):
+    first = MagicMock(status_code=404)
+    second = MagicMock(status_code=200)
+    second.json.return_value = {"results": [{"brand_name": "ADVIL COLD AND SINUS"}]}
+    mock_get.side_effect = [first, second]
+    result = brand_to_generic("advil cold")
+    assert (
+        result
+        == "No exact FDA match for 'advil cold'. Similar brands: ADVIL COLD AND SINUS. Call again with the exact brand name."
+    )
+    assert mock_get.call_count == 2
+
+
+@patch("drug_agent.tools.requests.get")
+def test_brand_to_generic_not_found(mock_get):
+    mock_get.return_value.status_code = 404
+    assert brand_to_generic("notabrand") == "No match found for 'notabrand'."
+    assert mock_get.call_count == 2
+
+
+@patch("drug_agent.tools.requests.get")
+def test_brand_to_generic_variants(mock_get):
+    mock_get.return_value.status_code = 404
+    brand_to_generic("advil pm")
+    # 0 - for the first call - exact search, 1 - for the fallback call
+    first_call = mock_get.call_args_list[0]
+    search_sent = first_call.kwargs["params"]["search"]
+    assert 'brand_name.exact:"advil pm"' in search_sent
+    assert 'brand_name.exact:"ADVIL PM"' in search_sent
+    assert 'brand_name.exact:"Advil Pm"' in search_sent
+
+

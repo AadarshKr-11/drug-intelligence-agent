@@ -1,6 +1,14 @@
 import requests
 from datetime import date, datetime
 
+# openFDA endpoints
+OPENFDA_BASE_URL = "https://api.fda.gov/drug"
+LABEL_URL = f"{OPENFDA_BASE_URL}/label.json"
+ADVERSE_EVENTS_URL = f"{OPENFDA_BASE_URL}/event.json"
+RECALLS_URL = f"{OPENFDA_BASE_URL}/enforcement.json"
+NDC_URL = f"{OPENFDA_BASE_URL}/ndc.json"
+
+# Recall settings
 EARLIEST_RECALL_DATE = "20040101"
 RECALL_CLASS_MEANINGS = {
     "Class I": "A dangerous or defective product that predictably could cause serious health problems or death.",
@@ -9,16 +17,11 @@ RECALL_CLASS_MEANINGS = {
 }
 
 
-def format_date(yyyymmdd: str) -> str:
-    """'20190101' -> '2019-01-01'"""
-    return f"{yyyymmdd[:4]}-{yyyymmdd[4:6]}-{yyyymmdd[6:]}"
-
-
 def get_drug_label(drug: str) -> str:
-    base_url = "https://api.fda.gov/drug/label.json"
+    """Return the indications, adverse reactions and warnings from a drug's FDA label."""
     params = {"search": f'openfda.generic_name:"{drug}"', "limit": 1}
     try:
-        response = requests.get(base_url, params=params, timeout=10)
+        response = requests.get(LABEL_URL, params=params, timeout=10)
     except requests.RequestException as e:
         return f"Could not reach openFDA: {e}"
     status_code = response.status_code
@@ -37,14 +40,14 @@ def get_drug_label(drug: str) -> str:
 
 
 def get_adverse_event_counts(drug: str) -> str:
-    base_url = "https://api.fda.gov/drug/event.json"
+    """Return the 10 most frequently reported reactions for a drug from FAERS, with report counts."""
     params = {
         "search": f'patient.drug.openfda.generic_name:"{drug}"',
         "count": "patient.reaction.reactionmeddrapt.exact",
         "limit": 10,
     }
     try:
-        response = requests.get(base_url, params=params, timeout=10)
+        response = requests.get(ADVERSE_EVENTS_URL, params=params, timeout=10)
     except requests.RequestException as e:
         return f"Could not reach openFDA: {e}"
     status_code = response.status_code
@@ -66,6 +69,11 @@ def get_adverse_event_counts(drug: str) -> str:
     return "\n".join(output)
 
 
+def format_date(yyyymmdd: str) -> str:
+    """Convert an openFDA date from YYYYMMDD to YYYY-MM-DD, e.g. '20190101' -> '2019-01-01'."""
+    return f"{yyyymmdd[:4]}-{yyyymmdd[4:6]}-{yyyymmdd[6:]}"
+
+
 def get_recalls(
     drug: str,
     start_date: str | None = None,
@@ -73,8 +81,7 @@ def get_recalls(
     classification: str | None = None,
     limit: int = 5,
 ) -> str:
-    base_url = "https://api.fda.gov/drug/enforcement.json"
-
+    """Return FDA recalls for a drug, newest first, optionally filtered by date range and class."""
     # Validate the date format before using it
     for value in (start_date, end_date):
         if value is not None:
@@ -114,7 +121,7 @@ def get_recalls(
     params = {"search": query, "limit": limit, "sort": "recall_initiation_date:desc"}
 
     try:
-        response = requests.get(base_url, params=params, timeout=10)
+        response = requests.get(RECALLS_URL, params=params, timeout=10)
     except requests.RequestException as e:
         return f"Could not reach openFDA: {e}"
 
@@ -156,6 +163,65 @@ def get_recalls(
         "not to the drug in general."
     )
     return "\n".join(output)
+
+
+def _find_similar_brands(brand: str) -> str:
+    """Fallback when there's no exact brand match: list brand names containing the given words."""
+    params = {
+        "search": f'brand_name:"{brand}"',
+        "limit": 100,
+    }
+    try:
+        response = requests.get(NDC_URL, params=params, timeout=10)
+    except requests.RequestException as e:
+        return f"Could not reach openFDA: {e}"
+    if response.status_code == 404:
+        return f"No match found for '{brand}'."
+    elif response.status_code != 200:
+        return f"openFDA error {response.status_code}. Could not get generic name for '{brand}'."
+    results = response.json()["results"]
+    brand_names = set()
+    for result in results:
+        brand_name = result.get("brand_name")
+        if brand_name is not None:
+            brand_names.add(brand_name)
+    return f"No exact FDA match for '{brand}'. Similar brands: {', '.join(sorted(brand_names))}. Call again with the exact brand name."
+
+
+def brand_to_generic(brand: str) -> str:
+    """Look up a brand name in the FDA NDC directory and return its active ingredients."""
+    variants = sorted({brand, brand.upper(), brand.title()})
+    params = {
+        "search": " OR ".join(f'brand_name.exact:"{v}"' for v in variants),
+        "limit": 100,
+    }
+    try:
+        response = requests.get(NDC_URL, params=params, timeout=10)
+    except requests.RequestException as e:
+        return f"Could not reach openFDA: {e}"
+    if response.status_code == 404:
+        return _find_similar_brands(brand)
+    elif response.status_code != 200:
+        return f"openFDA error {response.status_code}. Could not get generic name for '{brand}'."
+    results = response.json()["results"]
+    ingredients = set()
+    is_combination = False
+    for result in results:
+        active_ingredients = result.get("active_ingredients")
+        if active_ingredients is not None:
+            if len(active_ingredients) > 1:
+                is_combination = True
+            ingredients.update(
+                active_ingredient["name"].lower()
+                for active_ingredient in active_ingredients
+                if "name" in active_ingredient
+            )
+    combination_note = (
+        " (combination product; look up each ingredient separately)"
+        if is_combination
+        else ""
+    )
+    return f"FDA NDC directory: '{brand}' contains: {', '.join(sorted(ingredients))}.{combination_note}"
 
 
 tools = [
@@ -256,10 +322,35 @@ tools = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "brand_to_generic",
+            "description": (
+                "Converts a drug brand name (e.g. 'Advil', 'Tylenol') to its generic active ingredient(s) using the "
+                "FDA NDC directory. Use this first whenever the user names a brand, before calling any other tool, "
+                "because the other tools only accept generic names. Do not use it if the user already gave a generic "
+                "name. Returns the ingredients in lowercase; if the product is a combination (e.g. Advil PM), it "
+                "returns several ingredients: look up each one separately. If there is no exact match, it returns "
+                "similar brand names: call it again with the one that matches the user's question, or ask the user."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "brand": {
+                        "type": "string",
+                        "description": "The brand name as the user wrote it, e.g. 'Advil PM' or 'Tylenol'.",
+                    }
+                },
+                "required": ["brand"],
+            },
+        },
+    },
 ]
 
 tools_dict = {
     "get_drug_label": get_drug_label,
     "get_adverse_event_counts": get_adverse_event_counts,
     "get_recalls": get_recalls,
+    "brand_to_generic": brand_to_generic,
 }
