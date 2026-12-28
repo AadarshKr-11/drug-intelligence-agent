@@ -322,10 +322,35 @@ tools = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "brand_to_generic",
+            "description": (
+                "Converts a drug brand name (e.g. 'Advil', 'Tylenol') to its generic active ingredient(s) using the "
+                "FDA NDC directory. Use this first whenever the user names a brand, before calling any other tool, "
+                "because the other tools only accept generic names. Do not use it if the user already gave a generic "
+                "name. Returns the ingredients in lowercase; if the product is a combination (e.g. Advil PM), it "
+                "returns several ingredients: look up each one separately. If there is no exact match, it returns "
+                "similar brand names: call it again with the one that matches the user's question, or ask the user."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "brand": {
+                        "type": "string",
+                        "description": "The brand name as the user wrote it, e.g. 'Advil PM' or 'Tylenol'.",
+                    }
+                },
+                "required": ["brand"],
+            },
+        },
+    },
 ]
 
 tools_dict = {
     "get_drug_label": get_drug_label,
     "get_adverse_event_counts": get_adverse_event_counts,
     "get_recalls": get_recalls,
+    "brand_to_generic": brand_to_generic,
 }
