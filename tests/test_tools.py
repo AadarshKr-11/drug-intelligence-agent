@@ -319,5 +319,3 @@ def test_brand_to_generic_variants(mock_get):
     assert 'brand_name.exact:"advil pm"' in search_sent
     assert 'brand_name.exact:"ADVIL PM"' in search_sent
     assert 'brand_name.exact:"Advil Pm"' in search_sent
-
-
