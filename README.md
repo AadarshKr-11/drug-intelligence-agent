@@ -72,6 +72,6 @@ tests/
 
 - ✅ Agent loop from scratch, with parallel tool calls and an iteration limit
 - ✅ FDA label tool with error handling, plus 7 unit tests
-- 🔜 Real-world side effects (FAERS), recalls, brand-to-generic lookup
-- 🔜 Chat memory for follow-up questions
+- ✅ Real-world side effects (FAERS), recalls, brand-to-generic lookup
+- ✅ Chat memory for follow-up questions
 - 🔜 Evaluation set to measure accuracy
